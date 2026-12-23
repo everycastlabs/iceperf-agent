@@ -293,7 +293,7 @@ func runTest(logg *slog.Logger, config *config.Config) error {
 			}
 
 			timer := time.NewTimer(testDuration)
-			close := make(chan struct{})
+			close := make(chan struct{}, 1)
 
 			c, err := client.NewClient(config, iceServerInfo, provider, testRunId, testRunStartedAt, iss.DoThroughput, close)
 			if err != nil {

@@ -30,6 +30,9 @@ jobs:
       - name: Install dependencies
         run: go get ./cmd/iceperf
 
+      - name: Unit tests
+        run: go test -race ./client ./stats
+
       - name: Test
         run: go test -v ./acceptance-tests
         env:
