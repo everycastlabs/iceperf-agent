@@ -11,7 +11,7 @@ import (
 
 	"github.com/nimbleape/iceperf-agent/adapters"
 	"github.com/nimbleape/iceperf-agent/config"
-	"github.com/pion/stun/v2"
+	"github.com/pion/stun/v4"
 	"github.com/pion/webrtc/v4"
 	// log "github.com/sirupsen/logrus"
 )

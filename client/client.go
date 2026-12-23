@@ -10,7 +10,7 @@ import (
 
 	"github.com/nimbleape/iceperf-agent/config"
 	"github.com/nimbleape/iceperf-agent/stats"
-	"github.com/pion/stun/v2"
+	"github.com/pion/stun/v4"
 	"github.com/pion/webrtc/v4"
 	"github.com/rs/xid"
 	// "github.com/prometheus/client_golang/prometheus"
