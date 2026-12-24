@@ -2,6 +2,7 @@ package stats
 
 import (
 	"encoding/json"
+	"sync"
 	"time"
 )
 
@@ -29,6 +30,17 @@ type Stats struct {
 	Node                                   string            `json:"node"`
 	TimeToConnectedState                   int64             `json:"timeToConnectedState"`
 	Connected                              bool              `json:"connected"`
+
+	// The throughput fields are written while the test runs.
+	mu sync.Mutex
+}
+
+// MarshalJSON reads the stats without racing the sampler.
+func (s *Stats) MarshalJSON() ([]byte, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	type plain Stats
+	return json.Marshal((*plain)(s))
 }
 
 // NewStats creates a new Stats object with a given test run ID
@@ -45,63 +57,93 @@ func NewStats(testRunID string, testRunStartedAt time.Time) *Stats {
 }
 
 func (s *Stats) SetTimeToConnectedState(t int64) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	s.TimeToConnectedState = t
 	s.Connected = true
 }
 
 func (s *Stats) SetProvider(st string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	s.Provider = st
 }
 
 func (s *Stats) SetScheme(st string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	s.Scheme = st
 }
 
 func (s *Stats) SetProtocol(st string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	s.Protocol = st
 }
 
 func (s *Stats) SetPort(st string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	s.Port = st
 }
 
 func (s *Stats) SetNode(st string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	s.Node = st
 }
 
 func (s *Stats) SetOffererTimeToReceiveCandidate(o float64) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	s.OffererTimeToReceiveCandidate = o
 }
 
 func (s *Stats) SetAnswererTimeToReceiveCandidate(o float64) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	s.AnswererTimeToReceiveCandidate = o
 }
 
 func (s *Stats) SetOffererDcBytesSentTotal(d float64) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	s.OffererDcBytesSentTotal = d
 }
 
 func (s *Stats) SetOffererIceTransportBytesSentTotal(io float64) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	s.OffererIceTransportBytesSentTotal = io
 }
 
 func (s *Stats) SetOffererIceTransportBytesReceivedTotal(io float64) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	s.OffererIceTransportBytesReceivedTotal = io
 }
 
 func (s *Stats) SetAnswererDcBytesReceivedTotal(a float64) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	s.AnswererDcBytesReceivedTotal = a
 }
 
 func (s *Stats) SetAnswererIceTransportBytesReceivedTotal(ia float64) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	s.AnswererIceTransportBytesReceivedTotal = ia
 }
 
 func (s *Stats) SetAnswererIceTransportBytesSentTotal(ia float64) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	s.AnswererIceTransportBytesSentTotal = ia
 }
 
 func (s *Stats) SetLatencyFirstPacket(l float64) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	s.LatencyFirstPacket = l
 }
 
@@ -113,19 +155,16 @@ func (s *Stats) setThroughputMax(l float64) {
 	s.ThroughputMax = l
 }
 
-func (s *Stats) AddThroughput(tp int64, v float64, v2 float64) {
-	s.setThroughputMax(v2)
-	if _, ok := s.Throughput[tp]; !ok {
-		s.Throughput[tp] = v
-	} else {
-		s.Throughput[tp] += v
-	}
-
-	if _, ok := s.InstantThroughput[tp]; !ok {
-		s.InstantThroughput[tp] = v2
-	} else {
-		s.InstantThroughput[tp] += v2
-	}
+// AddThroughput records one sample: elapsed milliseconds, the average since the
+// start, the rate since the last sample, and the rate over a window (0 if there
+// is not a full one yet), which is what the maximum is taken from.
+func (s *Stats) AddThroughput(ms int64, average, instant, windowed float64) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.setThroughputMax(windowed)
+	// Replaced, never added to: adding doubled the point.
+	s.Throughput[ms] = average
+	s.InstantThroughput[ms] = instant
 }
 
 func (s *Stats) CreateLabels() {

@@ -13,7 +13,7 @@ import (
 	"github.com/nimbleape/iceperf-agent/config"
 	"github.com/nimbleape/iceperf-agent/stats"
 	"github.com/nimbleape/iceperf-agent/version"
-	"github.com/pion/stun/v2"
+	"github.com/pion/stun/v4"
 	"github.com/pion/webrtc/v4"
 	"github.com/prometheus/client_golang/prometheus"
 
@@ -293,7 +293,7 @@ func runTest(logg *slog.Logger, config *config.Config) error {
 			}
 
 			timer := time.NewTimer(testDuration)
-			close := make(chan struct{})
+			close := make(chan struct{}, 1)
 
 			c, err := client.NewClient(config, iceServerInfo, provider, testRunId, testRunStartedAt, iss.DoThroughput, close)
 			if err != nil {

@@ -10,7 +10,7 @@ import (
 
 	"github.com/nimbleape/iceperf-agent/config"
 	"github.com/nimbleape/iceperf-agent/stats"
-	"github.com/pion/stun/v2"
+	"github.com/pion/stun/v4"
 	"github.com/pion/webrtc/v4"
 	"github.com/rs/xid"
 	// "github.com/prometheus/client_golang/prometheus"
@@ -18,14 +18,11 @@ import (
 )
 
 type Client struct {
-	ConnectionPair    *ConnectionPair
-	OffererConnected  chan bool
-	AnswererConnected chan bool
-	close             chan struct{}
-	Logger            *slog.Logger
-	provider          string
-	Stats             *stats.Stats
-	config            *config.Config
+	ConnectionPair *ConnectionPair
+	Logger         *slog.Logger
+	provider       string
+	Stats          *stats.Stats
+	config         *config.Config
 
 	// Timing state (moved from package-level variables to prevent race conditions)
 	startTime                     time.Time
@@ -61,15 +58,12 @@ func newClient(cc *config.Config, iceServerInfo *stun.URI, provider string, test
 	}
 
 	c := &Client{
-		ConnectionPair:    connectionPair,
-		OffererConnected:  make(chan bool),
-		AnswererConnected: make(chan bool),
-		close:             make(chan struct{}),
-		Logger:            cc.Logger,
-		provider:          provider,
-		Stats:             stats,
-		config:            cc,
-		startTime:         startTime,
+		ConnectionPair: connectionPair,
+		Logger:         cc.Logger,
+		provider:       provider,
+		Stats:          stats,
+		config:         cc,
+		startTime:      startTime,
 	}
 
 	if cc.OnICECandidate != nil {
@@ -155,15 +149,12 @@ func newClient(cc *config.Config, iceServerInfo *stun.URI, provider string, test
 				// 	}).Info("Offerer Stats")
 				// }
 				stats.SetTimeToConnectedState(time.Since(c.startTime).Milliseconds())
-				c.OffererConnected <- true
 			case webrtc.PeerConnectionStateFailed:
 				c.ConnectionPair.LogOfferer.Error("Offerer connection failed", "eventTime", time.Now(), "timeSinceStartMs", time.Since(c.startTime).Milliseconds())
-				close <- struct{}{}
-				c.OffererConnected <- false
+				signal(close)
 			case webrtc.PeerConnectionStateClosed:
 				// PeerConnection was explicitly closed. This usually happens from a DTLS CloseNotify
 				c.ConnectionPair.LogOfferer.Info("Offerer connection closed", "eventTime", time.Now(), "timeSinceStartMs", time.Since(c.startTime).Milliseconds())
-				c.OffererConnected <- false
 			}
 		})
 
@@ -179,17 +170,14 @@ func newClient(cc *config.Config, iceServerInfo *stun.URI, provider string, test
 			case webrtc.PeerConnectionStateConnected:
 				c.timeAnswererConnected = time.Now()
 				c.ConnectionPair.LogAnswerer.Info("Answerer connected", "eventTime", c.timeAnswererConnected, "timeSinceStartMs", time.Since(c.startTime).Milliseconds())
-				c.AnswererConnected <- true
 			case webrtc.PeerConnectionStateFailed:
 				// Wait until PeerConnection has had no network activity for 30 seconds or another failure. It may be reconnected using an ICE Restart.
 				// Use webrtc.PeerConnectionStateDisconnected if you are interested in detecting faster timeout.
 				// Note that the PeerConnection may come back from PeerConnectionStateDisconnected.
 				c.ConnectionPair.LogAnswerer.Error("Answerer connection failed", "eventTime", time.Now(), "timeSinceStartMs", time.Since(c.startTime).Milliseconds())
-				c.AnswererConnected <- false
 			case webrtc.PeerConnectionStateClosed:
 				// PeerConnection was explicitly closed. This usually happens from a DTLS CloseNotify
 				c.ConnectionPair.LogAnswerer.Info("Answerer connection closed", "eventTime", time.Now(), "timeSinceStartMs", time.Since(c.startTime).Milliseconds())
-				c.AnswererConnected <- false
 			}
 		})
 	}
@@ -241,23 +229,18 @@ func (c *Client) run() {
 		c.Logger.Error("failed to set remote description on offerer", "error", err)
 		return
 	}
-
-	// this is blocking
-	c.close <- struct{}{}
-
-	if err := c.Stop(); err != nil {
-		c.Logger.Error("failed to stop client", "error", err)
-	}
 }
 
 func (c *Client) Stop() error {
 	c.Logger.Info("Stopping client...")
 
+	c.ConnectionPair.recordOffererTotals()
 	if c.ConnectionPair.OfferDC != nil {
 		c.ConnectionPair.OfferDC.Close()
 	}
 
 	time.Sleep(c.config.Timeouts.StopDelay)
+	c.ConnectionPair.recordAnswererTotals()
 
 	if err := c.ConnectionPair.OfferPC.Close(); err != nil {
 		c.Logger.Error("cannot close c.ConnectionPair.OfferPC", "error", err)

@@ -4,27 +4,30 @@ import (
 	"encoding/json"
 	"fmt"
 	"log/slog"
+	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/nimbleape/iceperf-agent/config"
 	"github.com/nimbleape/iceperf-agent/stats"
-	"github.com/pion/stun/v2"
+	"github.com/pion/stun/v4"
 	"github.com/pion/webrtc/v4"
 )
 
 type ConnectionPair struct {
-	OfferPC                 *webrtc.PeerConnection
-	OfferDC                 *webrtc.DataChannel
-	AnswerPC                *webrtc.PeerConnection
-	LogOfferer              *slog.Logger
-	LogAnswerer             *slog.Logger
-	config                  *config.Config
-	sentInitialMessageViaDC time.Time
-	iceServerInfo           *stun.URI
-	provider                string
-	stats                   *stats.Stats
-	doThroughputTest        bool
-	closeChan               chan struct{}
+	OfferPC                    *webrtc.PeerConnection
+	OfferDC                    *webrtc.DataChannel
+	AnswerPC                   *webrtc.PeerConnection
+	LogOfferer                 *slog.Logger
+	LogAnswerer                *slog.Logger
+	config                     *config.Config
+	sentInitialMessageViaDC    atomic.Int64 // unix nanoseconds
+	answerMeter                atomic.Pointer[throughputMeter]
+	iceServerInfo              *stun.URI
+	provider                   string
+	stats                      *stats.Stats
+	doThroughputTest           bool
+	closeChan                  chan struct{}
 	bufferedAmountLowThreshold uint64
 	maxBufferedAmount          uint64
 }
@@ -39,21 +42,21 @@ func newConnectionPair(cc *config.Config, iceServerInfo *stun.URI, provider stri
 
 	bufferedAmountLowThreshold := uint64(512 * 1024) // 512 KB default
 	maxBufferedAmount := uint64(1024 * 1024)         // 1 MB default
-	
+
 	if doThroughputTest {
 		bufferedAmountLowThreshold = 4 * 1024 * 1024 // 4 MB for throughput tests
 		maxBufferedAmount = 8 * 1024 * 1024          // 8 MB for throughput tests
 	}
 
 	cp := &ConnectionPair{
-		config:                    cc,
-		LogOfferer:                logOfferer,
-		LogAnswerer:               logAnswerer,
-		iceServerInfo:             iceServerInfo,
-		provider:                  provider,
-		stats:                     stats,
-		doThroughputTest:          doThroughputTest,
-		closeChan:                 closeChan,
+		config:                     cc,
+		LogOfferer:                 logOfferer,
+		LogAnswerer:                logAnswerer,
+		iceServerInfo:              iceServerInfo,
+		provider:                   provider,
+		stats:                      stats,
+		doThroughputTest:           doThroughputTest,
+		closeChan:                  closeChan,
 		bufferedAmountLowThreshold: bufferedAmountLowThreshold,
 		maxBufferedAmount:          maxBufferedAmount,
 	}
@@ -105,6 +108,10 @@ func (cp *ConnectionPair) createOfferer(config webrtc.Configuration) error {
 		cp.config.Timeouts.ICEConnection,
 		cp.config.Timeouts.ICECheckInterval,
 	)
+	// pion waits 2s before nominating a relay pair in case a better one turns
+	// up. Only relay candidates are offered in a TURN test, so that wait was most
+	// of the measured time to connect.
+	settingEngine.SetRelayAcceptanceMinWait(0)
 	api := webrtc.NewAPI(webrtc.WithSettingEngine(settingEngine))
 
 	pc, err := api.NewPeerConnection(config)
@@ -124,6 +131,8 @@ func (cp *ConnectionPair) createOfferer(config webrtc.Configuration) error {
 	}
 
 	sendMoreCh := make(chan struct{}, 1)
+	offererClosed := make(chan struct{})
+	var closeOfferer sync.Once
 
 	// Create a datachannel with label 'data'
 	dc, err := pc.CreateDataChannel("data", options)
@@ -157,7 +166,7 @@ func (cp *ConnectionPair) createOfferer(config webrtc.Configuration) error {
 
 			for {
 				if !hasSentData {
-					cp.sentInitialMessageViaDC = time.Now()
+					cp.sentInitialMessageViaDC.Store(time.Now().UnixNano())
 					hasSentData = true
 				}
 				err2 := dc.Send(buf)
@@ -167,7 +176,11 @@ func (cp *ConnectionPair) createOfferer(config webrtc.Configuration) error {
 
 				if dc.BufferedAmount() > cp.maxBufferedAmount {
 					// Wait until the bufferedAmount becomes lower than the threshold
-					<-sendMoreCh
+					select {
+					case <-sendMoreCh:
+					case <-offererClosed:
+						return
+					}
 				}
 			}
 		})
@@ -191,15 +204,8 @@ func (cp *ConnectionPair) createOfferer(config webrtc.Configuration) error {
 		})
 
 		dc.OnClose(func() {
+			closeOfferer.Do(func() { close(offererClosed) })
 
-			dcBytesSentTotal, _, iceTransportSentBytesTotal, iceTransportReceivedBytesTotal, _ := getBytesStats(pc, dc)
-
-			cp.stats.SetOffererDcBytesSentTotal(float64(dcBytesSentTotal))
-			cp.stats.SetOffererIceTransportBytesSentTotal(float64(iceTransportSentBytesTotal))
-			cp.stats.SetOffererIceTransportBytesReceivedTotal(float64(iceTransportReceivedBytesTotal))
-
-			cp.LogOfferer.Info("Sent total", "dcSentBytesTotal", dcBytesSentTotal,
-				"cpSentBytesTotal", iceTransportSentBytesTotal)
 		})
 	}
 	cp.OfferPC = pc
@@ -223,9 +229,12 @@ func (cp *ConnectionPair) createAnswerer(config webrtc.Configuration) error {
 		// }
 
 		pc.OnDataChannel(func(dc *webrtc.DataChannel) {
-			var totalBytesReceived uint64
-
-			hasReceivedData := false
+			// Counted as messages arrive. Reading it back from GetStats on every
+			// sample held up the sampling.
+			meter := newThroughputMeter(time.Now())
+			cp.answerMeter.Store(meter)
+			closed := make(chan struct{})
+			var closeOnce, firstMessage, signalOnce sync.Once
 
 			// Register channel opening handling
 			dc.OnOpen(func() {
@@ -233,99 +242,102 @@ func (cp *ConnectionPair) createAnswerer(config webrtc.Configuration) error {
 				cp.LogAnswerer.Info("OnOpen: Start receiving data", "dataChannelLabel", dc.Label(),
 					"dataChannelId", dc.ID())
 
-				since := time.Now()
-
-				lastTotalBytesReceived := uint64(0)
-				lastTickTime := since
-
-				// Create ticker with proper cleanup
 				ticker := time.NewTicker(cp.config.Timeouts.ThroughputTicker)
 				defer ticker.Stop()
-				
-				// Start printing out the observed throughput
+
 				for {
 					select {
-					case <-ticker.C:
-					//check if this pc is closed and break out
-						connState := pc.ConnectionState()
-						if connState != webrtc.PeerConnectionStateConnected {
-							// Calculate final throughput before returning
-							bps := 8 * float64(totalBytesReceived) / float64(time.Since(since).Seconds())
-							cp.LogAnswerer.Info("On ticker: Final calculated throughput (connection closed)", "throughput", bps/1024/1024,
-								"eventTime", time.Now(),
-								"timeSinceStartMs", time.Since(since).Milliseconds(),
-								"connectionState", connState.String())
-							if cp.doThroughputTest {
-								cp.stats.AddThroughput(time.Since(since).Milliseconds(), bps/1024/1024, 0)
-							}
-							return
-					}
-					_, totalBytesReceivedTmp, _, _, ok := getBytesStats(pc, dc)
-					if ok {
-						totalBytesReceived = totalBytesReceivedTmp
-						// cp.LogAnswerer.Info("Received Bytes So Far", "dcReceivedBytes", totalBytesReceivedTmp,
-						// 	"cpReceivedBytes", cpTotalBytesReceivedTmp)
-					}
-
-					bytesLastTicker := totalBytesReceived - lastTotalBytesReceived
-
-					now := time.Now()
-					elapsed := now.Sub(lastTickTime).Seconds()
-					bps := 8 * float64(bytesLastTicker) / elapsed
-					lastTotalBytesReceived = totalBytesReceivedTmp
-					lastTickTime = now
-
-					averageBps := 8 * float64(totalBytesReceived) / float64(time.Since(since).Seconds())
-					// bps := float64(atomic.LoadUint64(&totalBytesReceived)*8) / time.Since(since).Seconds()
-					cp.LogAnswerer.Info("On ticker: Calculated throughput", "bytesLastTicker", bytesLastTicker, "throughput", bps/1024/1024, "avgthroughput", averageBps/1024/1024, "eventTime", time.Now())
-					if cp.doThroughputTest {
-						cp.stats.AddThroughput(time.Since(since).Milliseconds(), averageBps/1024/1024, bps/1024/1024)
-					}
-					case <-cp.closeChan:
-						// Cleanup when close signal received
-						// Calculate final throughput before returning
-				bps := 8 * float64(totalBytesReceived) / float64(time.Since(since).Seconds())
-						cp.LogAnswerer.Info("On ticker: Final calculated throughput", "throughput", bps/1024/1024,
-					"eventTime", time.Now(),
-					"timeSinceStartMs", time.Since(since).Milliseconds())
-				if cp.doThroughputTest {
-					cp.stats.AddThroughput(time.Since(since).Milliseconds(), bps/1024/1024, 0)
-						}
+					case <-closed:
+						// Nothing more is coming, so later samples would only
+						// drag the average down.
 						return
+					case <-ticker.C:
+						if pc.ConnectionState() != webrtc.PeerConnectionStateConnected {
+							return
+						}
+						elapsed, average, instant, windowed, ok := meter.sample(time.Now())
+						if !ok || !cp.doThroughputTest {
+							continue
+						}
+						cp.LogAnswerer.Info("On ticker: Calculated throughput", "throughput", instant, "avgthroughput", average, "eventTime", time.Now())
+						cp.stats.AddThroughput(elapsed.Milliseconds(), average, instant, windowed)
 					}
 				}
 			})
 
 			// Register the OnMessage to handle incoming messages
 			dc.OnMessage(func(dcMsg webrtc.DataChannelMessage) {
+				meter.add(len(dcMsg.Data))
 
-				if !hasReceivedData {
-					cp.stats.SetLatencyFirstPacket(float64(time.Since(cp.sentInitialMessageViaDC).Milliseconds()))
-					cp.LogAnswerer.Info("Received first Packet", "latencyFirstPacketInMs", time.Since(cp.sentInitialMessageViaDC).Milliseconds())
-					hasReceivedData = true
-				}
+				firstMessage.Do(func() {
+					latency := time.Since(time.Unix(0, cp.sentInitialMessageViaDC.Load())).Milliseconds()
+					cp.stats.SetLatencyFirstPacket(float64(latency))
+					cp.LogAnswerer.Info("Received first Packet", "latencyFirstPacketInMs", latency)
+				})
 				if !cp.doThroughputTest {
-					cp.LogAnswerer.Info("Sending to close")
-					cp.closeChan <- struct{}{}
+					signalOnce.Do(func() {
+						cp.LogAnswerer.Info("Sending to close")
+						signal(cp.closeChan)
+					})
 				}
 			})
 
 			dc.OnClose(func() {
+				closeOnce.Do(func() { close(closed) })
 
-				_, dcBytesReceivedTotal, iceTransportBytesReceivedTotal, iceTransportBytesSentTotal, _ := getBytesStats(pc, dc)
-
-				cp.stats.SetAnswererDcBytesReceivedTotal(float64(dcBytesReceivedTotal))
-				cp.stats.SetAnswererIceTransportBytesReceivedTotal(float64(iceTransportBytesReceivedTotal))
-				cp.stats.SetAnswererIceTransportBytesSentTotal(float64(iceTransportBytesSentTotal))
-
-				cp.LogAnswerer.Info("Received total", "dcReceivedBytesTotal", dcBytesReceivedTotal,
-					"iceTransportReceivedBytesTotal", iceTransportBytesReceivedTotal)
 			})
 		})
 	}
 
 	cp.AnswerPC = pc
 	return nil
+}
+
+// signal tells whoever is waiting that the test can end, without blocking if it
+// has already stopped listening.
+func signal(ch chan struct{}) {
+	select {
+	case ch <- struct{}{}:
+	default:
+	}
+}
+
+// The byte totals are read while the test is being stopped, not from the data
+// channels' OnClose: the close message queues behind the data, so it can arrive
+// after the result has been posted.
+
+// recordOffererTotals must run before the offerer's channel is closed, while
+// GetStats still knows about it.
+func (cp *ConnectionPair) recordOffererTotals() {
+	if cp.OfferPC == nil || cp.OfferDC == nil {
+		return
+	}
+	dcSent, _, iceSent, iceReceived, ok := getBytesStats(cp.OfferPC, cp.OfferDC)
+	if !ok {
+		return
+	}
+	cp.stats.SetOffererDcBytesSentTotal(float64(dcSent))
+	cp.stats.SetOffererIceTransportBytesSentTotal(float64(iceSent))
+	cp.stats.SetOffererIceTransportBytesReceivedTotal(float64(iceReceived))
+	cp.LogOfferer.Info("Sent total", "dcSentBytesTotal", dcSent, "cpSentBytesTotal", iceSent)
+}
+
+func (cp *ConnectionPair) recordAnswererTotals() {
+	meter := cp.answerMeter.Load()
+	if cp.AnswerPC == nil || meter == nil {
+		return
+	}
+	received := meter.received.Load()
+	cp.stats.SetAnswererDcBytesReceivedTotal(float64(received))
+
+	transport, ok := cp.AnswerPC.GetStats()["iceTransport"].(webrtc.TransportStats)
+	if !ok {
+		return
+	}
+	cp.stats.SetAnswererIceTransportBytesReceivedTotal(float64(transport.BytesReceived))
+	cp.stats.SetAnswererIceTransportBytesSentTotal(float64(transport.BytesSent))
+	cp.LogAnswerer.Info("Received total", "dcReceivedBytesTotal", received,
+		"iceTransportReceivedBytesTotal", transport.BytesReceived)
 }
 
 func getBytesStats(pc *webrtc.PeerConnection, dc *webrtc.DataChannel) (uint64, uint64, uint64, uint64, bool) {

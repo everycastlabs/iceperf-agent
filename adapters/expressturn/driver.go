@@ -17,7 +17,8 @@ type Driver struct {
 func (d *Driver) GetIceServers() (adapters.IceServersConfig, error) {
 
 	iceServers := adapters.IceServersConfig{
-		IceServers: []webrtc.ICEServer{},
+		DoThroughput: d.Config.DoThroughput,
+		IceServers:   []webrtc.ICEServer{},
 	}
 
 	if d.Config.StunHost != "" && d.Config.StunEnabled {
