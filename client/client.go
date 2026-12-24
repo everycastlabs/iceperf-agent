@@ -234,11 +234,13 @@ func (c *Client) run() {
 func (c *Client) Stop() error {
 	c.Logger.Info("Stopping client...")
 
+	c.ConnectionPair.recordOffererTotals()
 	if c.ConnectionPair.OfferDC != nil {
 		c.ConnectionPair.OfferDC.Close()
 	}
 
 	time.Sleep(c.config.Timeouts.StopDelay)
+	c.ConnectionPair.recordAnswererTotals()
 
 	if err := c.ConnectionPair.OfferPC.Close(); err != nil {
 		c.Logger.Error("cannot close c.ConnectionPair.OfferPC", "error", err)

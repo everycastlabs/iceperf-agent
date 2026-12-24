@@ -22,6 +22,7 @@ type ConnectionPair struct {
 	LogAnswerer                *slog.Logger
 	config                     *config.Config
 	sentInitialMessageViaDC    atomic.Int64 // unix nanoseconds
+	answerMeter                atomic.Pointer[throughputMeter]
 	iceServerInfo              *stun.URI
 	provider                   string
 	stats                      *stats.Stats
@@ -205,14 +206,6 @@ func (cp *ConnectionPair) createOfferer(config webrtc.Configuration) error {
 		dc.OnClose(func() {
 			closeOfferer.Do(func() { close(offererClosed) })
 
-			dcBytesSentTotal, _, iceTransportSentBytesTotal, iceTransportReceivedBytesTotal, _ := getBytesStats(pc, dc)
-
-			cp.stats.SetOffererDcBytesSentTotal(float64(dcBytesSentTotal))
-			cp.stats.SetOffererIceTransportBytesSentTotal(float64(iceTransportSentBytesTotal))
-			cp.stats.SetOffererIceTransportBytesReceivedTotal(float64(iceTransportReceivedBytesTotal))
-
-			cp.LogOfferer.Info("Sent total", "dcSentBytesTotal", dcBytesSentTotal,
-				"cpSentBytesTotal", iceTransportSentBytesTotal)
 		})
 	}
 	cp.OfferPC = pc
@@ -239,6 +232,7 @@ func (cp *ConnectionPair) createAnswerer(config webrtc.Configuration) error {
 			// Counted as messages arrive. Reading it back from GetStats on every
 			// sample held up the sampling.
 			meter := newThroughputMeter(time.Now())
+			cp.answerMeter.Store(meter)
 			closed := make(chan struct{})
 			var closeOnce, firstMessage, signalOnce sync.Once
 
@@ -291,17 +285,6 @@ func (cp *ConnectionPair) createAnswerer(config webrtc.Configuration) error {
 			dc.OnClose(func() {
 				closeOnce.Do(func() { close(closed) })
 
-				// The channel has usually gone from GetStats by now, which read as
-				// zero, so the data channel total comes from our own count.
-				dcBytesReceivedTotal := meter.received.Load()
-				_, _, iceTransportBytesReceivedTotal, iceTransportBytesSentTotal, _ := getBytesStats(pc, dc)
-
-				cp.stats.SetAnswererDcBytesReceivedTotal(float64(dcBytesReceivedTotal))
-				cp.stats.SetAnswererIceTransportBytesReceivedTotal(float64(iceTransportBytesReceivedTotal))
-				cp.stats.SetAnswererIceTransportBytesSentTotal(float64(iceTransportBytesSentTotal))
-
-				cp.LogAnswerer.Info("Received total", "dcReceivedBytesTotal", dcBytesReceivedTotal,
-					"iceTransportReceivedBytesTotal", iceTransportBytesReceivedTotal)
 			})
 		})
 	}
@@ -317,6 +300,44 @@ func signal(ch chan struct{}) {
 	case ch <- struct{}{}:
 	default:
 	}
+}
+
+// The byte totals are read while the test is being stopped, not from the data
+// channels' OnClose: the close message queues behind the data, so it can arrive
+// after the result has been posted.
+
+// recordOffererTotals must run before the offerer's channel is closed, while
+// GetStats still knows about it.
+func (cp *ConnectionPair) recordOffererTotals() {
+	if cp.OfferPC == nil || cp.OfferDC == nil {
+		return
+	}
+	dcSent, _, iceSent, iceReceived, ok := getBytesStats(cp.OfferPC, cp.OfferDC)
+	if !ok {
+		return
+	}
+	cp.stats.SetOffererDcBytesSentTotal(float64(dcSent))
+	cp.stats.SetOffererIceTransportBytesSentTotal(float64(iceSent))
+	cp.stats.SetOffererIceTransportBytesReceivedTotal(float64(iceReceived))
+	cp.LogOfferer.Info("Sent total", "dcSentBytesTotal", dcSent, "cpSentBytesTotal", iceSent)
+}
+
+func (cp *ConnectionPair) recordAnswererTotals() {
+	meter := cp.answerMeter.Load()
+	if cp.AnswerPC == nil || meter == nil {
+		return
+	}
+	received := meter.received.Load()
+	cp.stats.SetAnswererDcBytesReceivedTotal(float64(received))
+
+	transport, ok := cp.AnswerPC.GetStats()["iceTransport"].(webrtc.TransportStats)
+	if !ok {
+		return
+	}
+	cp.stats.SetAnswererIceTransportBytesReceivedTotal(float64(transport.BytesReceived))
+	cp.stats.SetAnswererIceTransportBytesSentTotal(float64(transport.BytesSent))
+	cp.LogAnswerer.Info("Received total", "dcReceivedBytesTotal", received,
+		"iceTransportReceivedBytesTotal", transport.BytesReceived)
 }
 
 func getBytesStats(pc *webrtc.PeerConnection, dc *webrtc.DataChannel) (uint64, uint64, uint64, uint64, bool) {

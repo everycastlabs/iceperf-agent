@@ -131,6 +131,8 @@ jobs:
         uses: docker/metadata-action@v5
         with:
           images: ${{ env.REGISTRY_IMAGE }}
+        # a pre-release must not become everyone's latest
+        flavor: latest=${{ github.event.release.prerelease && 'false' || 'auto' }}
 
       - name: Login to Docker Hub
         uses: docker/login-action@v3
@@ -181,6 +183,8 @@ jobs:
     - uses: wangyoucao577/go-release-action@v1
       with:
         github_token: ${{ secrets.GITHUB_TOKEN }}
+        # the newest 1.27 patch; the action otherwise picks its own
+        goversion: '1.27'
         goos: ${{ matrix.goos }}
         goarch: ${{ matrix.goarch }}
         project_path: "./cmd/iceperf"
