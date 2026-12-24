@@ -108,10 +108,13 @@ func (cp *ConnectionPair) createOfferer(config webrtc.Configuration) error {
 		cp.config.Timeouts.ICEConnection,
 		cp.config.Timeouts.ICECheckInterval,
 	)
-	// pion waits 2s before nominating a relay pair in case a better one turns
-	// up. Only relay candidates are offered in a TURN test, so that wait was most
-	// of the measured time to connect.
+	// pion holds back from nominating a pair in case a better one turns up: 2s
+	// for a relay candidate, and 1s when the other side's address was only
+	// learnt from its checks (prflx), as happens behind NAT. Only one route is
+	// under test, so either wait is just added to the time to connect.
 	settingEngine.SetRelayAcceptanceMinWait(0)
+	settingEngine.SetPrflxAcceptanceMinWait(0)
+	settingEngine.SetSrflxAcceptanceMinWait(0)
 	api := webrtc.NewAPI(webrtc.WithSettingEngine(settingEngine))
 
 	pc, err := api.NewPeerConnection(config)
