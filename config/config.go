@@ -32,6 +32,7 @@ type ICEConfig struct {
 	StunEnabled       bool             `yaml:"stun_enabled"`
 	TurnEnabled       bool             `yaml:"turn_enabled"`
 	DoThroughput      bool             `yaml:"do_throughput"`
+	TestModes         []string         `yaml:"test_modes,omitempty"` // extra modes, e.g. relay:relay
 }
 
 type LokiConfig struct {
@@ -69,12 +70,12 @@ type TimerConfig struct {
 }
 
 type TimeoutConfig struct {
-	HTTPClient      time.Duration `json:"httpClient" yaml:"http_client"`           // HTTP client timeout (default: 30s)
-	ICEGathering    time.Duration `json:"iceGathering" yaml:"ice_gathering"`       // ICE gathering timeout (default: 5s)
-	ICEConnection   time.Duration `json:"iceConnection" yaml:"ice_connection"`    // ICE connection timeout (default: 10s)
+	HTTPClient       time.Duration `json:"httpClient" yaml:"http_client"`              // HTTP client timeout (default: 30s)
+	ICEGathering     time.Duration `json:"iceGathering" yaml:"ice_gathering"`          // ICE gathering timeout (default: 5s)
+	ICEConnection    time.Duration `json:"iceConnection" yaml:"ice_connection"`        // ICE connection timeout (default: 10s)
 	ICECheckInterval time.Duration `json:"iceCheckInterval" yaml:"ice_check_interval"` // ICE check interval (default: 2s)
-	ThroughputTicker time.Duration `json:"throughputTicker" yaml:"throughput_ticker"`   // Throughput stats ticker interval (default: 100ms)
-	StopDelay       time.Duration `json:"stopDelay" yaml:"stop_delay"`              // Delay before stopping connections (default: 1s)
+	ThroughputTicker time.Duration `json:"throughputTicker" yaml:"throughput_ticker"`  // Throughput stats ticker interval (default: 100ms)
+	StopDelay        time.Duration `json:"stopDelay" yaml:"stop_delay"`                // Delay before stopping connections (default: 1s)
 }
 
 type Config struct {
@@ -91,6 +92,9 @@ type Config struct {
 	OnConnectionStateChange func(s webrtc.PeerConnectionState)
 
 	// internal
+	// TestMode is the mode of the test being run, as offerer:answerer.
+	TestMode string `yaml:"-"`
+
 	ServiceName string `yaml:"-"`
 	Logger      *slog.Logger
 	Registry    *prometheus.Registry
@@ -135,12 +139,12 @@ func NewConfig(confString string) (*Config, error) {
 	c := &Config{
 		ServiceName: "ICEPerf",
 		Timeouts: TimeoutConfig{
-			HTTPClient:      30 * time.Second,
-			ICEGathering:    5 * time.Second,
-			ICEConnection:   10 * time.Second,
+			HTTPClient:       30 * time.Second,
+			ICEGathering:     5 * time.Second,
+			ICEConnection:    10 * time.Second,
 			ICECheckInterval: 2 * time.Second,
 			ThroughputTicker: 100 * time.Millisecond,
-			StopDelay:       1 * time.Second,
+			StopDelay:        1 * time.Second,
 		},
 	}
 	if confString != "" {

@@ -30,6 +30,8 @@ type Stats struct {
 	Node                                   string            `json:"node"`
 	TimeToConnectedState                   int64             `json:"timeToConnectedState"`
 	Connected                              bool              `json:"connected"`
+	// Mode is which way the peers reached each other, as offerer:answerer.
+	Mode string `json:"mode,omitempty"`
 
 	// The throughput fields are written while the test runs.
 	mu sync.Mutex
@@ -85,6 +87,12 @@ func (s *Stats) SetPort(st string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.Port = st
+}
+
+func (s *Stats) SetMode(m string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.Mode = m
 }
 
 func (s *Stats) SetNode(st string) {
@@ -174,6 +182,7 @@ func (s *Stats) CreateLabels() {
 		"protocol": s.Protocol,
 		"port":     s.Port,
 		"location": s.Node,
+		"mode":     s.Mode,
 	}
 }
 

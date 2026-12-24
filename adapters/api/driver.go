@@ -30,6 +30,8 @@ type ApiIceServer struct {
 type ProviderRes struct {
 	IceServers   []ApiIceServer `json:"iceServers"`
 	DoThroughput bool           `json:"doThroughput"`
+	// Absent unless the API has switched extra modes on for this provider.
+	TestModes []adapters.TestMode `json:"testModes"`
 }
 type ApiResponse struct {
 	Providers map[string]ProviderRes `json:"providers"`
@@ -112,6 +114,7 @@ func (d *Driver) GetIceServers(testRunId xid.ID) (map[string]adapters.IceServers
 			}
 			providersAndIceServers[k] = adapters.IceServersConfig{
 				DoThroughput: q.DoThroughput,
+				TestModes:    q.TestModes,
 				IceServers:   iceServers,
 			}
 		}

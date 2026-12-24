@@ -269,50 +269,59 @@ func runTest(logg *slog.Logger, config *config.Config) error {
 				continue
 			}
 
-			runId := xid.New()
-
-			iceServerLogger := providerLogger.With("iceServerTestRunId", runId,
-				"schemeAndProtocol", iceServerInfo.Scheme.String()+"-"+iceServerInfo.Proto.String(),
-			)
-
-			iceServerLogger.Info("Starting New Client", "iceServerHost", iceServerInfo.Host,
-				"iceServerProtocol", iceServerInfo.Proto.String(),
-				"iceServerPort", iceServerInfo.Port,
-				"iceServerScheme", iceServerInfo.Scheme.String(),
-			)
-			config.Logger = iceServerLogger
-
-			config.WebRTCConfig.ICEServers = []webrtc.ICEServer{is}
-			//if the ice server is a stun then set the
-			testDuration := 20 * time.Second
-			if iceServerInfo.Scheme == stun.SchemeTypeSTUN || iceServerInfo.Scheme == stun.SchemeTypeSTUNS {
-				config.WebRTCConfig.ICETransportPolicy = webrtc.ICETransportPolicyAll
-				testDuration = 2 * time.Second
-			} else {
-				config.WebRTCConfig.ICETransportPolicy = webrtc.ICETransportPolicyRelay
+			isTURN := iceServerInfo.Scheme == stun.SchemeTypeTURN || iceServerInfo.Scheme == stun.SchemeTypeTURNS
+			tests, skipped := iss.Plan(isTURN)
+			if len(skipped) > 0 {
+				providerLogger.Warn("Skipping test modes this version can't run", "modes", skipped)
 			}
 
-			timer := time.NewTimer(testDuration)
-			close := make(chan struct{}, 1)
+			for _, test := range tests {
+				runId := xid.New()
 
-			c, err := client.NewClient(config, iceServerInfo, provider, testRunId, testRunStartedAt, iss.DoThroughput, close)
-			if err != nil {
-				return err
-			}
+				iceServerLogger := providerLogger.With("iceServerTestRunId", runId,
+					"schemeAndProtocol", iceServerInfo.Scheme.String()+"-"+iceServerInfo.Proto.String(),
+				)
 
-			iceServerLogger.Info("Calling Run()")
-			c.Run()
-			iceServerLogger.Info("Called Run(), waiting for timer", "seconds", testDuration.Seconds())
-			select {
-			case <-close:
-				timer.Stop()
-			case <-timer.C:
+				iceServerLogger.Info("Starting New Client", "mode", test.Mode, "iceServerHost", iceServerInfo.Host,
+					"iceServerProtocol", iceServerInfo.Proto.String(),
+					"iceServerPort", iceServerInfo.Port,
+					"iceServerScheme", iceServerInfo.Scheme.String(),
+				)
+				config.Logger = iceServerLogger
+				config.TestMode = test.Mode
+
+				config.WebRTCConfig.ICEServers = []webrtc.ICEServer{is}
+				//if the ice server is a stun then set the
+				testDuration := 20 * time.Second
+				if iceServerInfo.Scheme == stun.SchemeTypeSTUN || iceServerInfo.Scheme == stun.SchemeTypeSTUNS {
+					config.WebRTCConfig.ICETransportPolicy = webrtc.ICETransportPolicyAll
+					testDuration = 2 * time.Second
+				} else {
+					config.WebRTCConfig.ICETransportPolicy = webrtc.ICETransportPolicyRelay
+				}
+
+				timer := time.NewTimer(testDuration)
+				close := make(chan struct{}, 1)
+
+				c, err := client.NewClient(config, iceServerInfo, provider, testRunId, testRunStartedAt, test.DoThroughput, close)
+				if err != nil {
+					return err
+				}
+
+				iceServerLogger.Info("Calling Run()")
+				c.Run()
+				iceServerLogger.Info("Called Run(), waiting for timer", "seconds", testDuration.Seconds())
+				select {
+				case <-close:
+					timer.Stop()
+				case <-timer.C:
+				}
+				iceServerLogger.Info("Calling Stop()")
+				c.Stop()
+				<-time.After(1 * time.Second)
+				iceServerLogger.Info("Finished")
+				results = append(results, c.Stats)
 			}
-			iceServerLogger.Info("Calling Stop()")
-			c.Stop()
-			<-time.After(1 * time.Second)
-			iceServerLogger.Info("Finished")
-			results = append(results, c.Stats)
 		}
 		providerLogger.Info("Provider Finished")
 	}
@@ -398,11 +407,11 @@ func runTest(logg *slog.Logger, config *config.Config) error {
 	headerFmt := color.New(color.FgGreen, color.Underline).SprintfFunc()
 	columnFmt := color.New(color.FgYellow).SprintfFunc()
 
-	tbl := table.New("Provider", "Scheme", "Protocol", "Time to candidate", "Time to Connected State", "Max Throughput", "TURN Transfer Latency")
+	tbl := table.New("Provider", "Scheme", "Protocol", "Mode", "Time to candidate", "Time to Connected State", "Max Throughput", "TURN Transfer Latency")
 	tbl.WithHeaderFormatter(headerFmt).WithFirstColumnFormatter(columnFmt)
 
 	for _, st := range results {
-		tbl.AddRow(st.Provider, st.Scheme, st.Protocol, st.OffererTimeToReceiveCandidate, st.TimeToConnectedState, st.ThroughputMax, st.LatencyFirstPacket)
+		tbl.AddRow(st.Provider, st.Scheme, st.Protocol, st.Mode, st.OffererTimeToReceiveCandidate, st.TimeToConnectedState, st.ThroughputMax, st.LatencyFirstPacket)
 	}
 
 	tbl.Print()
