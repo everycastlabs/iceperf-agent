@@ -50,6 +50,7 @@ func newClient(cc *config.Config, iceServerInfo *stun.URI, provider string, test
 	stats.SetProtocol(iceServerInfo.Proto.String())
 	stats.SetPort(fmt.Sprintf("%d", iceServerInfo.Port))
 	stats.SetNode(cc.NodeID)
+	stats.SetMode(cc.TestMode)
 
 	connectionPair, err := newConnectionPair(cc, iceServerInfo, provider, stats, doThroughputTest, close)
 

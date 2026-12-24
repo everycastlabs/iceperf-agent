@@ -243,5 +243,13 @@ func GetIceServers(config *config.Config, logger *slog.Logger, testRunId xid.ID)
 		}
 	}
 
+	// Done here once, so that no adapter can forget to.
+	for key, is := range iceServers {
+		for _, mode := range config.ICEConfig[key].TestModes {
+			is.TestModes = append(is.TestModes, adapters.TestMode{Mode: mode, DoThroughput: is.DoThroughput})
+		}
+		iceServers[key] = is
+	}
+
 	return iceServers, "", nil
 }

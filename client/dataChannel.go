@@ -8,6 +8,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/nimbleape/iceperf-agent/adapters"
 	"github.com/nimbleape/iceperf-agent/config"
 	"github.com/nimbleape/iceperf-agent/stats"
 	"github.com/pion/stun/v4"
@@ -75,15 +76,20 @@ func newConnectionPair(cc *config.Config, iceServerInfo *stun.URI, provider stri
 		return nil, fmt.Errorf("failed to create offerer: %w", err)
 	}
 
-	// Answerer uses minimal STUN server to get host candidates
-	// Note: Currently passing TURN server to both for testing purposes
-	if err := cp.createAnswerer(webrtc.Configuration{
+	// Normally the answerer only needs to learn its own address. For
+	// turn-to-turn it is set up like the offerer, relaying through the same
+	// server.
+	answererConfig := webrtc.Configuration{
 		ICEServers: []webrtc.ICEServer{
 			{
 				URLs: []string{"stun:stun.l.google.com:19302"},
 			},
 		},
-	}); err != nil {
+	}
+	if cc.TestMode == adapters.ModeRelayRelay {
+		answererConfig = config
+	}
+	if err := cp.createAnswerer(answererConfig); err != nil {
 		return nil, fmt.Errorf("failed to create answerer: %w", err)
 	}
 
